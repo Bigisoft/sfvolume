@@ -61,11 +61,13 @@ exit 0
 exit 0
 
 %post
-# Bluetooth volume service: enabled on first install, (re)started on every
-# install or update. It never touches the sound service itself.
+# Bluetooth volume service: enabled once, on the first install or update
+# that brings it (marker in /var/lib/sfvolume, so a later disable by the
+# user is kept), and (re)started on every install or update. It never
+# touches the sound service itself.
 systemctl daemon-reload >/dev/null 2>&1 || :
-if [ "$1" -eq 1 ]; then
-    systemctl enable sfvolume-bt.service >/dev/null 2>&1 || :
+if [ ! -e /var/lib/sfvolume/bt-enabled ]; then
+    systemctl enable sfvolume-bt.service >/dev/null 2>&1 && touch /var/lib/sfvolume/bt-enabled
 fi
 systemctl restart sfvolume-bt.service >/dev/null 2>&1 || :
 exit 0
