@@ -8,10 +8,14 @@
 # (often low, e.g. 24 of 127) and the volume bar can only make it quieter.
 #
 # This service sends the phone's Bluetooth output level to the headphones
-# whenever headphones connect or that level changes, so the volume bar
-# controls Bluetooth headphones like the speaker or wired headphones. Nothing
-# is fixed: the level sent is always the one the sound service has for that
-# device. A change made on the headphones themselves is left alone.
+# once per connection (per media transport), so the volume bar, which works
+# on the streams, controls Bluetooth headphones like the speaker. It is never
+# sent again during that connection, so a change made on the headphones
+# themselves stays. Outputs for which the sound service itself sends the
+# volume to the headphones (flag HW_VOLUME_CTRL, for example after a call
+# switched the profile and back) are left alone: there the volume bar
+# already reaches the headphones, and writing the full level would make the
+# sound loud whatever the bar says.
 #
 #   sfvolume-bt run    the service (systemd: sfvolume-bt.service)
 #   sfvolume-bt sync   send the current levels once
@@ -25,22 +29,25 @@ USER_NAME=defaultuser
 USER_ID=$(id -u "$USER_NAME" 2>/dev/null || echo 100000)
 RUNTIME=/run/user/$USER_ID
 LOCK=/run/sfvolume-bt.lock
+DONE=/run/sfvolume-bt.done    # transports already set during this connection
 
 pa() {
     # pactl as the device user, against their sound service
     su "$USER_NAME" -s /bin/sh -c "XDG_RUNTIME_DIR=$RUNTIME pactl $*" 2>/dev/null
 }
 
-# Bluetooth sinks with their volume in percent (front-left), one per line:
-#   <device id as in the sink name, e.g. 41_AA_00_63_86_B0> <percent>
+# Bluetooth sinks with their volume in percent (front-left) and whether the
+# sound service controls the headphone volume itself, one per line:
+#   <device id as in the sink name, e.g. 41_AA_00_63_86_B0> <percent> <hw 0|1>
 bt_sinks() {
     pa list sinks | awk '
-        /^[ \t]*Name: bluez_sink\./ {
-            n = $2; sub(/^bluez_sink\./, "", n); sub(/\..*$/, "", n); want = 1; next }
-        /^[ \t]*Name: / { want = 0 }
-        want && /^[ \t]*Volume:/ {
-            for (i = 1; i <= NF; i++) if ($i ~ /%$/) { p = $i; sub(/%/, "", p); print n, p; break }
-            want = 0 }'
+        function out() { if (n != "") print n, (p == "" ? "x" : p), hw; n = ""; p = ""; hw = 0 }
+        /^Sink #/ { out() }
+        /^[ \t]*Name: / { n = ""; if ($2 ~ /^bluez_sink\./) { n = $2; sub(/^bluez_sink\./, "", n); sub(/\..*$/, "", n) } }
+        n != "" && /^[ \t]*Flags:/ { if ($0 ~ /HW_VOLUME_CTRL/) hw = 1 }
+        n != "" && p == "" && /^[ \t]*Volume:/ {
+            for (i = 1; i <= NF; i++) if ($i ~ /%$/) { p = $i; sub(/%/, "", p); break } }
+        END { out() }'
 }
 
 # media transport object paths of a device id (one per connected profile)
@@ -62,19 +69,37 @@ set_volume() {
 }
 
 sync_once() {
-    bt_sinks | while read -r dev pct; do
+    all=""
+    bt_sinks > /run/sfvolume-bt.sinks
+    while read -r dev pct hw; do
         case "$pct" in ''|*[!0-9]*) continue ;; esac
         want=$(( (pct * 127 + 50) / 100 ))
         [ "$want" -gt 127 ] && want=127
         for t in $(transports "$dev"); do
+            all="$all $t"
+            grep -qxF "$t" "$DONE" 2>/dev/null && continue    # set once per connection
+            if [ "$hw" = 1 ]; then        # the sound service sends the volume itself
+                echo "$t" >> "$DONE"; continue
+            fi
             have=$(get_volume "$t")
-            [ -n "$have" ] || continue       # no absolute volume on this device
-            [ "$have" = "$want" ] && continue
+            [ -n "$have" ] || continue   # not reported yet (or no absolute volume): try at the next event
+            if [ "$have" = "$want" ]; then
+                echo "$t" >> "$DONE"; continue
+            fi
             if set_volume "$t" "$want"; then
+                echo "$t" >> "$DONE"
                 echo "headphones ${dev%_*_*_*}_..: volume $have -> $want of 127 (phone output $pct%)"
             fi
         done
-    done
+    done < /run/sfvolume-bt.sinks
+    rm -f /run/sfvolume-bt.sinks
+    # forget transports that are gone, so the next connection is set again
+    if [ -f "$DONE" ]; then
+        for t in $(cat "$DONE"); do
+            case " $all " in *" $t "*) echo "$t" ;; esac
+        done > "$DONE.new"
+        mv -f "$DONE.new" "$DONE"
+    fi
 }
 
 sync() {
@@ -100,13 +125,13 @@ watch_bluez() {
 }
 
 watch_pulse() {
-    # a new Bluetooth output, or its level changed
+    # a new Bluetooth output
     while :; do
         if [ -S "$RUNTIME/pulse/native" ]; then
             su "$USER_NAME" -s /bin/sh -c "XDG_RUNTIME_DIR=$RUNTIME exec pactl subscribe" 2>/dev/null |
                 while read -r line; do
                     case "$line" in
-                        *"'new' on sink"*|*"'change' on sink #"*) sync ;;
+                        *"'new' on sink #"*) sync ;;    # a new output (not a new stream)
                     esac
                 done
         fi
@@ -116,6 +141,7 @@ watch_pulse() {
 
 case "$1" in
     run)
+        rm -f "$DONE"
         sync
         watch_bluez &
         watch_pulse &
@@ -126,9 +152,9 @@ case "$1" in
         sync_once
         ;;
     show)
-        bt_sinks | while read -r dev pct; do
+        bt_sinks | while read -r dev pct hw; do
             for t in $(transports "$dev"); do
-                echo "phone output $pct%, headphones $(get_volume "$t") of 127"
+                echo "phone output $pct%, headphones $(get_volume "$t") of 127$([ "$hw" = 1 ] && echo ", volume sent by the sound service")"
             done
         done
         ;;
