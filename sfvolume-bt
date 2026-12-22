@@ -1,0 +1,139 @@
+#!/bin/sh
+# sfvolume-bt: keeps the volume of Bluetooth headphones in step with the phone.
+#
+# Bluetooth headphones that support "absolute volume" play at a volume level
+# the phone sends them (0-127 over AVRCP). Sailfish OS keeps its Bluetooth
+# output at a fixed level and handles the volume bar further up, so it never
+# sends that level: the headphones stay at whatever level they connected with
+# (often low, e.g. 24 of 127) and the volume bar can only make it quieter.
+#
+# This service sends the phone's Bluetooth output level to the headphones
+# whenever headphones connect or that level changes, so the volume bar
+# controls Bluetooth headphones like the speaker or wired headphones. Nothing
+# is fixed: the level sent is always the one the sound service has for that
+# device. A change made on the headphones themselves is left alone.
+#
+#   sfvolume-bt run    the service (systemd: sfvolume-bt.service)
+#   sfvolume-bt sync   send the current levels once
+#   sfvolume-bt show   print the phone and headphone levels
+#
+# Runs as root (writing the headphone volume needs it); talks to the sound
+# service of the device user.
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C
+USER_NAME=defaultuser
+USER_ID=$(id -u "$USER_NAME" 2>/dev/null || echo 100000)
+RUNTIME=/run/user/$USER_ID
+LOCK=/run/sfvolume-bt.lock
+
+pa() {
+    # pactl as the device user, against their sound service
+    su "$USER_NAME" -s /bin/sh -c "XDG_RUNTIME_DIR=$RUNTIME pactl $*" 2>/dev/null
+}
+
+# Bluetooth sinks with their volume in percent (front-left), one per line:
+#   <device id as in the sink name, e.g. 41_AA_00_63_86_B0> <percent>
+bt_sinks() {
+    pa list sinks | awk '
+        /^[ \t]*Name: bluez_sink\./ {
+            n = $2; sub(/^bluez_sink\./, "", n); sub(/\..*$/, "", n); want = 1; next }
+        /^[ \t]*Name: / { want = 0 }
+        want && /^[ \t]*Volume:/ {
+            for (i = 1; i <= NF; i++) if ($i ~ /%$/) { p = $i; sub(/%/, "", p); print n, p; break }
+            want = 0 }'
+}
+
+# media transport object paths of a device id (one per connected profile)
+transports() {
+    gdbus call --system --dest org.bluez --object-path / \
+        --method org.freedesktop.DBus.ObjectManager.GetManagedObjects 2>/dev/null |
+        grep -o "/org/bluez/hci[0-9]*/dev_$1/[A-Za-z0-9_/]*fd[0-9]*" | sort -u
+}
+
+get_volume() {
+    gdbus call --system --dest org.bluez --object-path "$1" \
+        --method org.freedesktop.DBus.Properties.Get org.bluez.MediaTransport1 Volume 2>/dev/null |
+        grep -o '[0-9][0-9]*' | tail -n 1
+}
+
+set_volume() {
+    gdbus call --system --dest org.bluez --object-path "$1" \
+        --method org.freedesktop.DBus.Properties.Set org.bluez.MediaTransport1 Volume "<uint16 $2>" >/dev/null 2>&1
+}
+
+sync_once() {
+    bt_sinks | while read -r dev pct; do
+        case "$pct" in ''|*[!0-9]*) continue ;; esac
+        want=$(( (pct * 127 + 50) / 100 ))
+        [ "$want" -gt 127 ] && want=127
+        for t in $(transports "$dev"); do
+            have=$(get_volume "$t")
+            [ -n "$have" ] || continue       # no absolute volume on this device
+            [ "$have" = "$want" ] && continue
+            if set_volume "$t" "$want"; then
+                echo "headphones ${dev%_*_*_*}_..: volume $have -> $want of 127 (phone output $pct%)"
+            fi
+        done
+    done
+}
+
+sync() {
+    # one sync at a time; a sync asked for while one runs is covered by it
+    # or by the next event
+    (
+        flock -n 9 || exit 0
+        sleep 1     # let the sound service settle on a new device
+        sync_once
+    ) 9>"$LOCK"
+}
+
+watch_bluez() {
+    # a connect, or a transport becoming ready to play
+    while :; do
+        gdbus monitor --system --dest org.bluez 2>/dev/null | while read -r line; do
+            case "$line" in
+                *InterfacesAdded*MediaTransport1*|*"'org.bluez.MediaTransport1'"*"'State'"*) sync ;;
+            esac
+        done
+        sleep 5
+    done
+}
+
+watch_pulse() {
+    # a new Bluetooth output, or its level changed
+    while :; do
+        if [ -S "$RUNTIME/pulse/native" ]; then
+            su "$USER_NAME" -s /bin/sh -c "XDG_RUNTIME_DIR=$RUNTIME exec pactl subscribe" 2>/dev/null |
+                while read -r line; do
+                    case "$line" in
+                        *"'new' on sink"*|*"'change' on sink #"*) sync ;;
+                    esac
+                done
+        fi
+        sleep 5     # the sound service is not up yet, or restarted
+    done
+}
+
+case "$1" in
+    run)
+        sync
+        watch_bluez &
+        watch_pulse &
+        trap 'kill 0' TERM INT
+        wait
+        ;;
+    sync)
+        sync_once
+        ;;
+    show)
+        bt_sinks | while read -r dev pct; do
+            for t in $(transports "$dev"); do
+                echo "phone output $pct%, headphones $(get_volume "$t") of 127"
+            done
+        done
+        ;;
+    *)
+        echo "usage: $0 run|sync|show" >&2
+        exit 2
+        ;;
+esac

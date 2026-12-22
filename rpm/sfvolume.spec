@@ -1,4 +1,4 @@
-# A shell script and package scripts only: no binaries to strip or scan.
+# Shell scripts, a systemd unit and package scripts only: no binaries to strip or scan.
 %global debug_package %{nil}
 %global __os_install_post %{nil}
 %define _binary_payload w6.xzdio
@@ -14,11 +14,17 @@ BuildArch:  noarch
 # owns the volume tables this package rewrites (Jolla Phone 2026)
 Requires:   droid-config-jp2601-pulseaudio-settings
 Requires:   jolla-settings-system
+Requires:   bluez5
+Requires:   pulseaudio
+Requires:   glib2
+Requires:   util-linux
 
 %description
 sfvolume gives Sailfish OS 64 media volume levels, about 1.6% each, for the
 speaker, wired headphones and Bluetooth, on the volume slider and the volume
-keys alike, and the ringtone volume slider in 1% steps. The loudest level stays as loud as before. It rewrites the
+keys alike, and the ringtone volume slider in 1% steps. Bluetooth
+headphones follow the volume bar like any other device: the phone sends them
+its volume when they connect and whenever it changes. The loudest level stays as loud as before. It rewrites the
 volume tables of the sound service and applies itself again whenever an OS
 update replaces them. The new levels take effect at the next restart of
 the phone. Made for Jolla phones.
@@ -27,6 +33,8 @@ the phone. Made for Jolla phones.
 rm -rf %{buildroot}
 install -D -m 755 %{_sourcedir}/sfvolume-tables %{buildroot}/usr/libexec/sfvolume/sfvolume-tables
 install -D -m 755 %{_sourcedir}/sfvolume-ringtone %{buildroot}/usr/libexec/sfvolume/sfvolume-ringtone
+install -D -m 755 %{_sourcedir}/sfvolume-bt %{buildroot}/usr/libexec/sfvolume/sfvolume-bt
+install -D -m 644 %{_sourcedir}/sfvolume-bt.service %{buildroot}/usr/lib/systemd/system/sfvolume-bt.service
 install -d -m 700 %{buildroot}/var/lib/sfvolume
 
 %pre
@@ -52,15 +60,27 @@ exit 0
 /usr/libexec/sfvolume/sfvolume-ringtone apply >/dev/null 2>&1 || :
 exit 0
 
+%post
+# Bluetooth volume service: enabled on first install, (re)started on every
+# install or update. It never touches the sound service itself.
+systemctl daemon-reload >/dev/null 2>&1 || :
+if [ "$1" -eq 1 ]; then
+    systemctl enable sfvolume-bt.service >/dev/null 2>&1 || :
+fi
+systemctl restart sfvolume-bt.service >/dev/null 2>&1 || :
+exit 0
+
 %preun
 # erase: put the original tables back (from the next restart of the phone)
 if [ "$1" -eq 0 ]; then
+    systemctl disable --now sfvolume-bt.service >/dev/null 2>&1 || :
     /usr/libexec/sfvolume/sfvolume-tables restore >/dev/null 2>&1 || :
     /usr/libexec/sfvolume/sfvolume-ringtone restore >/dev/null 2>&1 || :
 fi
 exit 0
 
 %postun
+systemctl daemon-reload >/dev/null 2>&1 || :
 if [ "$1" -eq 0 ]; then
     rm -rf /var/lib/sfvolume
 fi
@@ -69,4 +89,5 @@ exit 0
 %files
 %defattr(-,root,root,-)
 /usr/libexec/sfvolume
+/usr/lib/systemd/system/sfvolume-bt.service
 %dir /var/lib/sfvolume

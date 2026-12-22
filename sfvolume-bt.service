@@ -1,0 +1,13 @@
+[Unit]
+Description=Keep Bluetooth headphone volume in step with the phone (sfvolume)
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/sfvolume/sfvolume-bt run
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
