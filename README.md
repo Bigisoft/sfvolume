@@ -8,6 +8,8 @@ Out of the box, Sailfish OS has only a handful of volume levels (around 12 to 20
 
 sfvolume gives you **64 volume levels**, about 1.6% each, for the speaker, wired headphones and Bluetooth. Both the volume slider and the volume buttons move in these finer steps. The loudest level stays exactly as loud as before; only the steps in between get finer.
 
+The **ringtone volume** slider (in Settings > Sounds and in the top menu) moves in 1% steps too, instead of jumping between off, 20, 40, 60, 80 and 100%.
+
 ## Install
 
 1. On your Jolla phone, allow apps from outside the Jolla Store: **Settings > Security > Untrusted software** and turn it on.
@@ -37,6 +39,9 @@ To build locally on Linux, install `rpm` and follow the steps in the workflow fi
 ### Requirements
 
 Sailfish OS 5.x on the Jolla Phone (2026), with the nemo PulseAudio modules and its volume tables package `droid-config-jp2601-pulseaudio-settings`.
+
+- The ringtone volume has always been a profile value from 0 to 100 (`ringing.alert.volume`), but Jolla's shared slider code (`/usr/share/jolla-settings/pages/sounds/VolumeSliderController.qml`, used by Settings and the top menu shortcut) sets `stepSize: 20`. `sfvolume-ringtone apply` changes that one line to 1, matching the exact line and refusing to touch a changed version of the file; `%triggerin -- jolla-settings-system` applies it again whenever an update replaces the file, and removal puts the line back. Settings picks it up when it next opens, the top menu at the next start of the home screen.
+- The alarm has its own volume, separate from the ringtone: the profile value `clock.alert.volume`, 100 by default, faded in over 20 seconds. Sailfish OS has no setting for it.
 
 ## Uninstall
 

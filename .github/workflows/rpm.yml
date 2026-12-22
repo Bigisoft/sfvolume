@@ -20,7 +20,7 @@ jobs:
       - name: Collect files
         run: |
           mkdir -p src
-          cp sfvolume-tables src/
+          cp sfvolume-tables sfvolume-ringtone src/
       - name: Build the RPM
         run: |
           if [ "${GITHUB_REF_TYPE}" = tag ]; then VER="${GITHUB_REF_NAME#v}"; else VER="0.0.0.$(date +%Y%m%d%H%M)"; fi

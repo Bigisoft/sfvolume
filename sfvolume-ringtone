@@ -1,0 +1,47 @@
+#!/bin/sh
+# sfvolume-ringtone: makes the ringtone volume slider move in 1% steps
+# instead of 20% (off, 20, 40, 60, 80, 100). The ringtone volume itself has
+# always accepted any value from 0 to 100; only the slider was coarse. The
+# slider code is shared by Settings > Sounds and the top menu shortcut, so
+# one line changes both. Run as root; the package runs it.
+#   apply    change the step (safe to run again; the package runs it after
+#            every update of jolla-settings-system, which puts the original
+#            file back). The original is kept in /var/lib/sfvolume first.
+#   restore  put the original back if the file is still our version.
+#   check    exit 0 if the change is in place.
+# Settings picks the change up the next time it opens; the top menu at the
+# next start of the home screen. Nothing is restarted here.
+
+F=${SFV_RF:-/usr/share/jolla-settings/pages/sounds/VolumeSliderController.qml}
+O=${SFV_RO:-/var/lib/sfvolume/VolumeSliderController.qml.orig}
+OLD='    property int stepSize: 20'
+NEW='    property int stepSize: 1 // sfvolume: 1% ringtone steps'
+
+case "$1" in
+check)
+    grep -qxF "$NEW" "$F"
+    ;;
+apply)
+    grep -qxF "$NEW" "$F" && exit 0
+    # the line must be there exactly once, else this is a changed version
+    # of the file: leave it alone instead of guessing
+    [ "$(grep -cxF "$OLD" "$F")" = 1 ] || exit 1
+    mkdir -p "${O%/*}"
+    cp -p "$F" "$O" || exit 1
+    awk -v old="$OLD" -v new="$NEW" '$0 == old { print new; next } { print }' "$F" > "$F.sfv" &&
+        chmod 644 "$F.sfv" && mv "$F.sfv" "$F"
+    ;;
+restore)
+    if grep -qxF "$NEW" "$F" && [ -f "$O" ]; then
+        # put the original line back rather than the whole saved file, in
+        # case the file was updated since it was saved
+        awk -v old="$OLD" -v new="$NEW" '$0 == new { print old; next } { print }' "$F" > "$F.sfv" &&
+            chmod 644 "$F.sfv" && mv "$F.sfv" "$F"
+    fi
+    rm -f "$O"
+    ;;
+*)
+    echo "usage: $0 apply|restore|check" >&2
+    exit 2
+    ;;
+esac
