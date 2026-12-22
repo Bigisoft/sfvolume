@@ -1,0 +1,117 @@
+#!/bin/sh
+# sfvolume-tables: 64 media volume levels (about 1.6% per step, for both the
+# touch slider and the volume keys). Run as root; the package runs it.
+#   apply    rewrite the media volume curves with 64 levels. Tables that
+#            already have 64 levels are left alone, so it is safe to run
+#            again, as the package does after every update of the volume
+#            tables' own package. Each original is kept in
+#            /var/lib/sfvolume/original first.
+#   restore  put the kept originals back where the table is still exactly
+#            the 64-level version of that original, then drop them.
+# Only files change: the sound service reads the tables when it starts, so
+# a change takes effect at the next restart of the phone. Nothing is
+# restarted here.
+
+P=${SFV_P:-/var/lib/nemo-pulseaudio-parameters}
+B=${SFV_B:-/var/lib/sfvolume/original}
+L=${SFV_L:-/root/sfvolume-backup}   # backup of the older script install
+STEPS=64  # the sound service's hard limit (MAX_STEPS in pulseaudio-modules-nemo)
+
+# tables: the real table files, relative to $P. modes/*/mainvolume are
+# links into algs/mainvolume and the sound service needs them to stay
+# links: only the real files are ever rewritten.
+tables() {
+    for f in "$P"/algs/mainvolume/* "$P"/modes/*/mainvolume; do
+        [ -L "$f" ] && continue
+        [ -f "$f" ] || continue
+        case ${f##*/} in *.*) continue ;; esac   # our own temporary files
+        grep -q '^x-nemo\.mainvolume\.media' "$f" || continue
+        echo "${f#"$P"/}"
+    done
+}
+
+# stretch IN: IN with the media curve interpolated to $STEPS levels (in
+# millibels, so the loudness follows the original curve and the top level
+# is unchanged; a mute step stays) and the high-volume warning step scaled
+# to the same position. A curve with $STEPS levels comes out unchanged.
+stretch() {
+    awk -v N="$STEPS" '
+    function interp(p,   i, fr) {
+        i = int(p); if (i >= cnt - 1) return val[cnt - 1]
+        fr = p - i
+        return val[i] + (val[i + 1] - val[i]) * fr
+    }
+    /^x-nemo\.mainvolume\.media/ {
+        s = $0; sub(/^[^"]*"/, "", s); sub(/".*$/, "", s)
+        cnt = split(s, pairs, ",")
+        for (k = 1; k <= cnt; k++) { split(pairs[k], kv, ":"); val[k - 1] = kv[2] + 0 }
+        if (cnt == N || cnt < 3) { print; next }
+        mute = (val[0] <= -15000)
+        out = ""
+        for (n = 0; n < N; n++) {
+            if (mute) v = (n == 0) ? val[0] : interp(1 + (n - 1) * (cnt - 2) / (N - 2))
+            else v = interp(n * (cnt - 1) / (N - 1))
+            out = out (n ? "," : "") n ":" int(v < 0 ? v - 0.5 : v + 0.5)
+        }
+        print "x-nemo.mainvolume.media = \"" out "\""
+        oldcnt = cnt; done = 1; next
+    }
+    /^x-nemo\.mainvolume\.high-volume-step/ && done {
+        h = $0; gsub(/[^0-9]/, "", h); h += 0
+        if (mute) nh = 1 + (h - 1) * (N - 2) / (oldcnt - 2)
+        else nh = h * (N - 1) / (oldcnt - 1)
+        nh = int(nh + 0.999)
+        print "x-nemo.mainvolume.high-volume-step = \"" nh "\""
+        next
+    }
+    { print }' "$1"
+}
+
+# put SRC DST: replace DST by a copy of SRC in one rename, keeping its mode
+put() {
+    cp "$1" "$2.sfv" || { rm -f "$2.sfv"; return 1; }
+    chmod --reference="$2" "$2.sfv" 2>/dev/null || chmod 644 "$2.sfv"
+    mv -f "$2.sfv" "$2"
+}
+
+# same A B: B is exactly the 64-level version of A
+same() {
+    stretch "$1" > "$B.cmp" && cmp -s "$B.cmp" "$2"; rc=$?
+    rm -f "$B.cmp"
+    return $rc
+}
+
+apply() {
+    mkdir -p "$B" || return 1
+    for r in $(tables); do
+        f=$P/$r; o=$B/$r
+        # take over the older script install's backup of this table, if
+        # it is the original of what is there now
+        if [ ! -f "$o" ] && [ -f "$L/nemo-pulseaudio-parameters/$r" ] && same "$L/nemo-pulseaudio-parameters/$r" "$f"; then
+            mkdir -p "${o%/*}" && cp "$L/nemo-pulseaudio-parameters/$r" "$o"
+        fi
+        stretch "$f" > "$f.new" || { rm -f "$f.new"; continue; }
+        if cmp -s "$f" "$f.new"; then rm -f "$f.new"; continue; fi
+        # an original from the vendor package (new or updated): keep it
+        mkdir -p "${o%/*}" && put "$f" "$o" || { rm -f "$f.new"; continue; }
+        put "$f.new" "$f"; rm -f "$f.new"
+    done
+    # every table is either kept above or was not ours: the old backup
+    # (in /root, with an unused copy of the volume bar) is not needed
+    rm -rf "$L"
+}
+
+restore() {
+    [ -d "$B" ] || return 0
+    for r in $(tables); do
+        f=$P/$r; o=$B/$r
+        [ -f "$o" ] && same "$o" "$f" && put "$o" "$f"
+    done
+    rm -rf "$B"
+}
+
+case "${1:-apply}" in
+apply) apply ;;
+restore) restore ;;
+*) echo "usage: $0 [apply|restore]" >&2; exit 2 ;;
+esac

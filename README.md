@@ -10,38 +10,37 @@ sfvolume gives you **64 volume levels**, about 1.6% each, for the speaker, wired
 
 ## Install
 
-You need a Jolla phone with Sailfish OS 5.x and **Developer mode** turned on (Settings > Developer tools) with a root password set. Then, in the Terminal app:
+1. On your Jolla phone, allow apps from outside the Jolla Store: **Settings > Security > Untrusted software** and turn it on.
+2. Download the latest **sfvolume-...noarch.rpm** from the [Releases page](https://github.com/Bigisoft/sfvolume/releases/latest) on the phone.
+3. Tap the downloaded file (in the browser's downloads or the File Manager) and confirm **Install**.
+4. **Restart the phone.** The 64 levels start from the next restart; nothing is restarted for you, so a call or your music is never cut off.
 
-```sh
-cd ~/Downloads
-curl -LO https://github.com/Bigisoft/sfvolume/releases/latest/download/sfvolume-aarch64.tar.gz
-tar xzf sfvolume-aarch64.tar.gz
-devel-su sh sfvolume/install.sh
-```
+**After a Sailfish OS update** nothing needs doing: if the update puts back the original coarse steps, sfvolume applies itself again during the update, and the restart at its end loads the 64 levels.
 
-At the end the sound and the home screen restart once (a second of silence, open apps close). Your current loudness is kept.
-
-**After a Sailfish OS update**, the update may put back the original coarse steps. Just run `devel-su /usr/local/sbin/sfvolume-apply` again.
+**Updating:** download the newer RPM from the Releases page and tap it.
 
 ## How it works (technical)
 
 - Sailfish's PulseAudio volume module (`module-meego-mainvolume` from pulseaudio-modules-nemo) reads its volume curves from `/var/lib/nemo-pulseaudio-parameters/algs/mainvolume/{ihf,hp,bta2dp,btmono,lineout}`: one line per stream type with `step,mB` pairs.
-- `sfvolume-apply` rewrites the media curves with 64 levels by interpolating the stock curve in millibels, so the loudness at each position follows the original curve and the top level is unchanged. Tables that start with a mute step keep it. The `high-volume-step` (hearing safety warning) is scaled to the same position.
+- `sfvolume-tables apply` rewrites the media curves with 64 levels by interpolating the stock curve in millibels, so the loudness at each position follows the original curve and the top level is unchanged. Tables that start with a mute step keep it. The `high-volume-step` (hearing safety warning) is scaled to the same position.
 - 64 is the module's hard limit (`MAX_STEPS`). Asking for more makes the module reject the table and fall back to its default of 20 steps.
 - The `modes/*/mainvolume` entries are **symlinks** into `algs/`; the parameter module resolves them with readlink, so the script only edits the targets and never replaces a link with a file.
-- Before the first change, the originals are saved to `/root/sfvolume-backup`. `sfvolume-apply restore` puts them back.
-- It restarts PulseAudio (to load the tables) and lipstick (whose volume bar caches the step count), and carries the current volume position over to the new step count. `sfvolume-apply norestart` applies without restarting.
+- Before a table is changed, its original is kept in `/var/lib/sfvolume/original`. When an OS update brings new original tables, the kept copy is replaced by the new one.
+- No restart is needed by the package and none is done: the parameter module (`module-meego-parameters`, loaded with `cache=1` and `use_voice=false`) reads each table once, when it first enters an audio mode, and keeps it. Its only reload path (the `x-maemo.tuning` sink property) is reached through the voice module, which this device does not load, so new tables take effect when the sound service next starts, normally at the next restart of the phone. Until then the old levels stay (a mode entered for the first time since the sound service started, for example headphones plugged in for the first time, may already use the new table). The volume bar in the home screen reads the step count then too.
+
+### Packaging and building from source
+
+sfvolume is a noarch RPM (`rpm/sfvolume.spec`) built by GitHub Actions (`.github/workflows/rpm.yml`): a pushed version tag runs `rpmbuild` on Ubuntu and attaches the RPM to the release. It installs `/usr/libexec/sfvolume/sfvolume-tables` (`apply` or `restore`) and requires `droid-config-jp2601-pulseaudio-settings`, the package that owns the tables. A `%triggerin` on that package runs `sfvolume-tables apply` after sfvolume is installed or updated and after every install or update of that package, so an OS update that replaces the tables is followed by a fresh apply. The scripts only rewrite files, are quiet and idempotent, never restart anything and never fail the update. Installing over an older script install removes `/usr/local/sbin/sfvolume-apply` and takes over its backup from `/root/sfvolume-backup` (only tables whose 64-level version matches what is on the phone), then deletes it.
+
+To build locally on Linux, install `rpm` and follow the steps in the workflow file.
 
 ### Requirements
 
-Sailfish OS 5.x with the nemo PulseAudio modules (standard on Jolla devices). Root (Developer mode).
+Sailfish OS 5.x on the Jolla Phone (2026), with the nemo PulseAudio modules and its volume tables package `droid-config-jp2601-pulseaudio-settings`.
 
 ## Uninstall
 
-```sh
-devel-su /usr/local/sbin/sfvolume-apply restore
-devel-su rm /usr/local/sbin/sfvolume-apply
-```
+In the Terminal: `devel-su pkcon remove sfvolume` (it has no icon in the app grid). This puts the original volume tables back; the stock steps return at the next restart of the phone. A table that an OS update has replaced in the meantime is already the original and is left alone.
 
 ## License
 

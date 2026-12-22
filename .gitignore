@@ -1,3 +1,5 @@
 # build outputs and release archives
 dist/
 *.tar.gz
+rpmbuild/
+/src/
