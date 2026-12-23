@@ -44,13 +44,20 @@ To build locally on Linux, install `rpm` and follow the steps in the workflow fi
 Sailfish OS 5.x on the Jolla Phone (2026), with the nemo PulseAudio modules and its volume tables package `droid-config-jp2601-pulseaudio-settings`.
 
 - The ringtone volume has always been a profile value from 0 to 100 (`ringing.alert.volume`), but Jolla's shared slider code (`/usr/share/jolla-settings/pages/sounds/VolumeSliderController.qml`, used by Settings and the top menu shortcut) sets `stepSize: 20`. `sfvolume-ringtone apply` changes that one line to 1, matching the exact line and refusing to touch a changed version of the file; `%triggerin -- jolla-settings-system` applies it again whenever an update replaces the file, and removal puts the line back. Settings picks it up when it next opens, the top menu at the next start of the home screen.
-- The alarm has its own volume, separate from the ringtone: the profile value `clock.alert.volume`, 100 by default, faded in over 20 seconds. Sailfish OS has no setting for it.
+- The alarm has its own volume, separate from the ringtone: the profile value `clock.alert.volume`, 100 by default, faded in over 20 seconds. Sailfish OS has no setting for it; [sfmenu](https://github.com/Bigisoft/sfmenu) adds an alarm volume slider to Settings > Sounds and feedback.
 
 ## Update notices
 
 Once a day the phone asks GitHub whether a newer version of this add-on is out. If there is one, you get a notification; tap it to open the download page, then install the new RPM as before. Nothing is downloaded or installed on its own, and the notice goes away once the update is installed. Turn it off in a terminal on the phone with `dconf write /apps/sfupdate/enabled false` (this turns it off for all add-ons from the same author; `dconf reset /apps/sfupdate/enabled` turns it back on).
 
 Technical: the user timer `sfvolume-update.timer` (enabled for all users with `systemctl --global enable`, runs 10 minutes after the session starts and then hourly) runs `/usr/libexec/sfvolume/sfupdate-check`. Each add-on registers itself in `/usr/share/sfupdate/repos.d/sfvolume` and ships its own copy of the script; the first run of a day checks every registered add-on in one go (`https://api.github.com/repos/<repo>/releases/latest`, no account or token, so only public repositories), the others find it done (state and lock in `~/.cache/sfupdate`). A newer version is kept in dconf `/apps/sfupdate/available/<package>` for the apps and announced once per version with a notification whose tap action opens the release page in the browser. On every run, and right after an install, notices for versions now installed are withdrawn.
+
+## Something went wrong?
+
+Commands below go in the **Terminal** app (turn on **Settings > Developer tools** first); `devel-su` asks for the developer password you set there. Removing the add-on (see Uninstall) always puts the phone back the way it was.
+
+- **The volume steps or the ringtone slider look wrong after an OS update**: restart the phone; the add-on re-applies itself after updates. To go back to the stock steps: `devel-su /usr/libexec/sfvolume/sfvolume-tables restore`, then restart the phone.
+- **Bluetooth headphones are too loud or too quiet when they connect**: change the volume on the headphones or in the volume bar; it is only set once per connection. To turn this part off: `devel-su systemctl disable --now sfvolume-bt`.
 
 ## Uninstall
 

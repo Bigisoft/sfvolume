@@ -75,15 +75,20 @@ if loginctl list-sessions 2>/dev/null | grep -q seat0; then
     systemctl-user start %{name}-update.timer >/dev/null 2>&1 || :
     systemctl-user start --no-block %{name}-update.service >/dev/null 2>&1 || :
 fi
-# Bluetooth volume service: enabled once, on the first install or update
-# that brings it (marker in /var/lib/sfvolume, so a later disable by the
-# user is kept), and (re)started on every install or update. It never
+# Bluetooth volume service: enabled and started once, on the first install
+# or update that brings it (marker in /var/lib/sfvolume, so a later disable
+# or stop by the user is kept). Later updates only restart it if it is
+# running (try-restart), so a stopped service stays stopped. It never
 # touches the sound service itself.
 systemctl daemon-reload >/dev/null 2>&1 || :
 if [ ! -e /var/lib/sfvolume/bt-enabled ]; then
-    systemctl enable sfvolume-bt.service >/dev/null 2>&1 && touch /var/lib/sfvolume/bt-enabled
+    if systemctl enable sfvolume-bt.service >/dev/null 2>&1; then
+        touch /var/lib/sfvolume/bt-enabled
+        systemctl start sfvolume-bt.service >/dev/null 2>&1 || :
+    fi
+else
+    systemctl try-restart sfvolume-bt.service >/dev/null 2>&1 || :
 fi
-systemctl restart sfvolume-bt.service >/dev/null 2>&1 || :
 exit 0
 
 %preun

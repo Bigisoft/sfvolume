@@ -103,10 +103,11 @@ sync_once() {
 }
 
 sync() {
-    # one sync at a time; a sync asked for while one runs is covered by it
-    # or by the next event
+    # one sync at a time; a sync asked for while one runs waits its turn
+    # (dropping it could lose the only event of a new connection, as the
+    # running sync may already have looked at the devices)
     (
-        flock -n 9 || exit 0
+        flock -w 60 9 || exit 0
         sleep 1     # let the sound service settle on a new device
         sync_once
     ) 9>"$LOCK"
