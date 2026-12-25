@@ -24,7 +24,9 @@
 # Runs as root (writing the headphone volume needs it); talks to the sound
 # service of the device user.
 
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C
+# pactl output is translated; parse it in the C locale only
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C LC_ALL=C
+unset LANGUAGE
 USER_NAME=defaultuser
 USER_ID=$(id -u "$USER_NAME" 2>/dev/null || echo 100000)
 RUNTIME=/run/user/$USER_ID
@@ -33,7 +35,7 @@ DONE=/run/sfvolume-bt.done    # transports already set during this connection
 
 pa() {
     # pactl as the device user, against their sound service
-    su "$USER_NAME" -s /bin/sh -c "XDG_RUNTIME_DIR=$RUNTIME pactl $*" 2>/dev/null
+    su "$USER_NAME" -s /bin/sh -c "LC_ALL=C LANG=C XDG_RUNTIME_DIR=$RUNTIME pactl $*" 2>/dev/null
 }
 
 # Bluetooth sinks with their volume in percent (front-left) and whether the
@@ -129,7 +131,7 @@ watch_pulse() {
     # a new Bluetooth output
     while :; do
         if [ -S "$RUNTIME/pulse/native" ]; then
-            su "$USER_NAME" -s /bin/sh -c "XDG_RUNTIME_DIR=$RUNTIME exec pactl subscribe" 2>/dev/null |
+            su "$USER_NAME" -s /bin/sh -c "LC_ALL=C LANG=C XDG_RUNTIME_DIR=$RUNTIME exec pactl subscribe" 2>/dev/null |
                 while read -r line; do
                     case "$line" in
                         *"'new' on sink #"*) sync ;;    # a new output (not a new stream)
