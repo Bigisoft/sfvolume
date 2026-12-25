@@ -23,6 +23,12 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y rpm
+      - name: Every pactl call runs in the C locale
+        # pactl output is translated, and the scripts parse it
+        run: |
+          bad=$(grep -n 'pactl' sfvolume-bt sfvolume-ringtone sfvolume-tables | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' | grep -E 'su .*pactl' | grep -v 'LC_ALL=C' || true)
+          if [ -n "$bad" ]; then echo "pactl without LC_ALL=C:"; echo "$bad"; exit 1; fi
+          grep -q '^export .*LC_ALL=C' sfvolume-bt
       - name: Collect files
         run: |
           mkdir -p src
