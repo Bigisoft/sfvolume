@@ -1,0 +1,60 @@
+name: timing
+
+# Builds the timing test (timing/), a package of its own that is only kept as
+# an artifact and never attached to a release.
+on:
+  pull_request:
+    branches: [main]
+    paths: ['timing/**', '.github/workflows/timing.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  timing:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: timing/go.mod
+          cache-dependency-path: timing/go.sum
+      - run: sudo apt-get update && sudo apt-get install -y rpm pulseaudio pulseaudio-utils dbus
+      - name: Test, also with a real sound service
+        run: |
+          cd timing
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race ./...
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"
+          mkdir -m 700 -p "$XDG_RUNTIME_DIR"
+          cat > "$RUNNER_TEMP/test.sh" <<'EOF'
+          set -e
+          pulseaudio -n --daemonize=no --exit-idle-time=-1 --disallow-exit \
+            -L module-native-protocol-unix -L "module-null-sink sink_name=other" \
+            -L module-stream-restore -L module-dbus-protocol &
+          for i in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/pulse/dbus-socket" ] && pactl info >/dev/null 2>&1 && break; sleep 0.2; done
+          export PULSE_DBUS_SERVER="unix:path=$XDG_RUNTIME_DIR/pulse/dbus-socket"
+          go test -count=1 -race -run TestRealPulse -v .
+          EOF
+          dbus-run-session -- bash "$RUNNER_TEMP/test.sh"
+      - name: Build
+        run: |
+          mkdir -p src
+          cd timing && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../src/sfvolume-timing . && cd ..
+          cp timing/sfvolume-timing.service src/
+          rpmbuild -bb --target aarch64 --define "_topdir $PWD/rpmbuild" --define "_sourcedir $PWD/src" \
+            --define "ver 0.0.0.$(date +%Y%m%d%H%M)" timing/sfvolume-timing.spec
+          rpm -qpil --scripts rpmbuild/RPMS/aarch64/*.rpm
+          cd rpmbuild/RPMS/aarch64
+          for f in *.rpm; do sha256sum "$f" > "$f.sha256"; done
+          cat *.rpm.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sfvolume-timing
+          path: |
+            rpmbuild/RPMS/aarch64/*.rpm
+            rpmbuild/RPMS/aarch64/*.rpm.sha256

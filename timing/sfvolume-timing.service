@@ -1,0 +1,10 @@
+[Unit]
+Description=Measure how soon the Bluetooth volume could be set (test, ends by itself)
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/sfvolume-timing/sfvolume-timing
+Restart=no
+# it ends by itself after 30 minutes; this is for the case that it does not
+RuntimeMaxSec=35min
+NoNewPrivileges=yes

@@ -66,3 +66,7 @@ In the Terminal: `devel-su pkcon remove sfvolume` (it has no icon in the app gri
 ## License
 
 MIT, see [LICENSE](LICENSE). Not affiliated with Jolla.
+
+## Timing test (`timing/`)
+
+A package of its own, `sfvolume-timing`, that is built for testing and never released. It answers one question for a planned feature, a volume of its own for every Bluetooth device: is the sound service ready to take a volume while it still keeps the music muted after a change of output (600 ms)? It listens to the sound service's own D-Bus connection, BlueZ and the route service, reads the media volume, and writes the times to `~/.cache/sfvolume-timing.log`. It changes nothing and writes no names or addresses. It runs only when started (`systemctl --user start sfvolume-timing`) and ends by itself after 30 minutes. `devel-su rpm -e sfvolume-timing` removes it.
