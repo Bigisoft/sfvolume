@@ -41,10 +41,10 @@ func main() {
 	select {
 	case <-end:
 		rec.total()
-		rec.log("ended by itself")
+		rec.end("ended by itself")
 	case <-stop:
 		rec.total()
-		rec.log("stopped")
+		rec.end("stopped")
 	}
 	_ = f.Close()
 }

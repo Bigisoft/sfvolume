@@ -59,7 +59,7 @@ func TestRealPulse(t *testing.T) {
 	if len(p.sinks) == 0 {
 		t.Fatal("no outputs seen")
 	}
-	if !p.readVolume("read") {
+	if _, ok := p.readVolume(); !ok {
 		t.Fatal("the media volume could not be read")
 	}
 	volumesNow := func() string {

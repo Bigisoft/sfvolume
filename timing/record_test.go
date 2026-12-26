@@ -20,32 +20,56 @@ func TestVerdicts(t *testing.T) {
 		{"music", "bluetootha2dp", func(r *recorder) *change {
 			c := r.changed(1000 * ms)
 			r.setVolume(1005*ms, 200, "signal")
-			r.answered(c, 1030*ms)
+			r.answered(c, 1000*ms, 1030*ms)
 			r.running(1300 * ms)
 			return c
 		}, "IN TIME"},
 		{"the volume settles late", "bluetootha2dp", func(r *recorder) *change {
 			c := r.changed(1000 * ms)
-			r.answered(c, 1030*ms)
+			r.answered(c, 1000*ms, 1030*ms)
 			r.setVolume(1450*ms, 200, "signal")
 			return c
 		}, "TOO LATE"},
 		{"a slow answer", "bluetootha2dp", func(r *recorder) *change {
 			c := r.changed(1000 * ms)
-			r.answered(c, 1401*ms)
+			r.answered(c, 1000*ms, 1401*ms)
 			return c
 		}, "TOO LATE"},
+		{"it stalls after the first answer", "bluetootha2dp", func(r *recorder) *change {
+			c := r.changed(1000 * ms)
+			r.answered(c, 1000*ms, 1005*ms)
+			r.answered(c, 1050*ms, 1550*ms)
+			return c
+		}, "TOO LATE"},
+		{"only a question after the limit was slow", "bluetootha2dp", func(r *recorder) *change {
+			c := r.changed(1000 * ms)
+			r.answered(c, 1000*ms, 1005*ms)
+			r.answered(c, 1600*ms, 1700*ms)
+			return c
+		}, "IN TIME"},
+		{"the volume keys afterwards", "bluetootha2dp", func(r *recorder) *change {
+			c := r.changed(1000 * ms)
+			r.answered(c, 1000*ms, 1005*ms)
+			r.setVolume(2500*ms, 200, "signal")
+			return c
+		}, "IN TIME"},
+		{"no route service", "", func(r *recorder) *change { return r.changed(1000 * ms) }, "route unknown, not counted"},
+		{"a call without an answer", "bluetootha2dp", func(r *recorder) *change {
+			c := r.changed(1000 * ms)
+			r.setCall(1002*ms, "active")
+			return c
+		}, "with a call, not counted"},
 		{"no answer", "bluetootha2dp", func(r *recorder) *change { return r.changed(1000 * ms) }, "TOO LATE (no answer)"},
 		{"the speaker", "speaker", func(r *recorder) *change { return r.changed(1000 * ms) }, "not Bluetooth music"},
 		{"a call", "bluetootha2dp", func(r *recorder) *change {
 			c := r.changed(1000 * ms)
-			r.answered(c, 1010*ms)
+			r.answered(c, 1000*ms, 1010*ms)
 			r.setCall(1002*ms, "active")
 			return c
 		}, "with a call, not counted"},
 		{"two in a row", "bluetootha2dp", func(r *recorder) *change {
 			c := r.changed(1000 * ms)
-			r.answered(c, 1010*ms)
+			r.answered(c, 1000*ms, 1010*ms)
 			r.changed(1200 * ms)
 			r.setVolume(1700*ms, 200, "signal")
 			return c
@@ -54,7 +78,9 @@ func TestVerdicts(t *testing.T) {
 		var b bytes.Buffer
 		r := newRecorder(&b, 1<<20)
 		r.setVolume(0, 100, "at the start")
-		r.setRoute(900*ms, c.route)
+		if c.route != "" {
+			r.setRoute(900*ms, c.route)
+		}
 		ch := c.run(r)
 		r.finish(ch)
 		if ch.result != c.want {
@@ -69,7 +95,7 @@ func TestTotal(t *testing.T) {
 	r.setRoute(0, "bluetootha2dp")
 	for i, d := range []time.Duration{20, 90, 700} {
 		c := r.changed(time.Duration(i) * 5 * time.Second)
-		r.answered(c, c.at+d*ms)
+		r.answered(c, c.at, c.at+d*ms)
 		r.finish(c)
 	}
 	r.total()
@@ -114,12 +140,51 @@ func TestNothingPersonalInTheLog(t *testing.T) {
 
 func TestLogEnds(t *testing.T) {
 	var b bytes.Buffer
-	r := newRecorder(&b, 100)
-	for i := 0; i < 50; i++ {
+	r := newRecorder(&b, 4096)
+	for i := 0; i < 500; i++ {
 		r.log("line")
 	}
-	if b.Len() > 100 {
-		t.Errorf("%d bytes", b.Len())
+	r.total()
+	r.end("ended by itself")
+	if b.Len() > 4096 || !strings.Contains(b.String(), "TOTAL") || !strings.Contains(b.String(), "ended by itself") {
+		t.Errorf("%d bytes, and it must end with the result:\n%s", b.Len(), b.String())
+	}
+}
+
+func TestBluetoothOutputWithoutAChange(t *testing.T) {
+	var b bytes.Buffer
+	r := newRecorder(&b, 1<<20)
+	r.changed(10 * time.Second)
+	r.newBluetooth(9500 * ms)
+	if r.missed != 0 {
+		t.Error("the change of output came with it")
+	}
+	r.newBluetooth(20 * time.Second)
+	if r.missed != 1 {
+		t.Error("straight from one Bluetooth device to another: nothing is muted")
+	}
+}
+
+// Handling a signal may block; the next one keeps the time it arrived at,
+// and the signals reach the recorder.
+func TestSignals(t *testing.T) {
+	var b bytes.Buffer
+	r := newRecorder(&b, 1<<20)
+	ch := make(chan *dbus.Signal, 8)
+	in := stamp(r, ch)
+	ch <- &dbus.Signal{Name: volumes + ".CallStateChanged", Body: []any{"active"}}
+	first := <-in
+	ch <- &dbus.Signal{Name: entry + ".VolumeUpdated", Path: "/media", Body: []any{[][]any{{uint32(0), uint32(300)}}}}
+	time.Sleep(200 * ms) // busy with the first one
+	second := <-in
+	if d := r.now() - second.at; d < 150*ms {
+		t.Errorf("stamped %v ago, when it was picked up", d)
+	}
+	p := &pulse{rec: r, media: "/media", sinks: map[dbus.ObjectPath]string{}}
+	p.signal(first.at, first.sig)
+	p.signal(second.at, second.sig)
+	if !r.call || r.volume != 300 {
+		t.Errorf("call %v, volume %d", r.call, r.volume)
 	}
 }
 
